@@ -65,9 +65,9 @@ public static class Efekt
 	}
 
 	/// <summary>Bir noktadan diğerine uçan enerji topu; vardığında tamamlanır.</summary>
-	public static async Task Mermi(Node ebeveyn, Vector2 bas, Vector2 son, Color renk, float sure, float boyut = 9)
+	public static async Task Mermi(Node ebeveyn, Vector2 bas, Vector2 son, Color renk, float sure, float boyut = 9, bool ok = false)
 	{
-		var m = new MermiDugum { Position = bas, Renk = renk, Boyut = boyut, ZIndex = 21 };
+		var m = new MermiDugum { Position = bas, Renk = renk, Boyut = boyut, Ok = ok, ZIndex = 21 };
 		ebeveyn.AddChild(m);
 		var iz = new CpuParticles2D
 		{
@@ -76,17 +76,29 @@ public static class Efekt
 		};
 		m.AddChild(iz);
 		var tw = m.CreateTween();
-		var orta = (bas + son) / 2 + new Vector2(0, -60);
+		var orta = (bas + son) / 2 + new Vector2(0, ok ? -16 : -60);
 		tw.TweenMethod(Callable.From<float>(t =>
 		{
 			// hafif kavisli yol
 			var a = bas.Lerp(orta, t); var b = orta.Lerp(son, t);
 			m.Position = a.Lerp(b, t);
+			if (ok) m.Rotation = (b - a).Angle();
 		}), 0f, 1f, Math.Max(0.05f, sure));
 		await m.ToSignal(tw, Tween.SignalName.Finished);
 		iz.Emitting = false;
 		m.Renk = new Color(0, 0, 0, 0);
 		m.GetTree().CreateTimer(0.3f).Timeout += m.QueueFree;
+	}
+
+	public static void Rune(Node ebeveyn, Vector2 konum, Color renk, float sure, int kenar)
+	{
+		var r = new RuneDugum { Position = konum, Renk = renk, Kenar = kenar, Scale = Vector2.One * 0.28f, ZIndex = 21 };
+		ebeveyn.AddChild(r);
+		var tw = r.CreateTween().SetParallel();
+		tw.TweenProperty(r, "scale", Vector2.One, sure).SetEase(Tween.EaseType.Out);
+		tw.TweenProperty(r, "rotation", 0.55f, sure);
+		tw.TweenProperty(r, "modulate:a", 0f, sure).SetEase(Tween.EaseType.In);
+		tw.Chain().TweenCallback(Callable.From(r.QueueFree));
 	}
 
 	/// <summary>Gökten inen yıldırım.</summary>
@@ -112,7 +124,7 @@ public static class Efekt
 	}
 
 	/// <summary>Düğümü kısa süre sarsar.</summary>
-	public static void Sarsinti(Node2D d, float guc = 8, float sure = 0.25f)
+	public static Tween Sarsinti(Node2D d, float guc = 8, float sure = 0.25f)
 	{
 		var bas = d.Position;
 		var tw = d.CreateTween();
@@ -123,6 +135,7 @@ public static class Efekt
 			tw.TweenProperty(d, "position", bas + new Vector2((float)GD.RandRange(-k, k), (float)GD.RandRange(-k, k)), sure / n);
 		}
 		tw.TweenProperty(d, "position", bas, sure / n);
+		return tw;
 	}
 }
 
@@ -140,14 +153,37 @@ public partial class HalkaDugum : Node2D
 
 public partial class MermiDugum : Node2D
 {
-	public Color Renk; public float Boyut = 9;
+	public Color Renk; public float Boyut = 9; public bool Ok;
 	public override void _Process(double delta) => QueueRedraw();
 	public override void _Draw()
 	{
 		if (Renk.A <= 0) return;
+		if (Ok)
+		{
+			DrawLine(new Vector2(-Boyut * 4, 0), new Vector2(Boyut, 0), new Color(Renk, 0.48f), 6, true);
+			DrawLine(new Vector2(-Boyut * 2.4f, 0), new Vector2(Boyut, 0), Colors.White, 2, true);
+			DrawColoredPolygon(new[] { new Vector2(Boyut * 1.7f, 0), new Vector2(Boyut * 0.35f, -Boyut * 0.58f), new Vector2(Boyut * 0.35f, Boyut * 0.58f) }, Renk);
+			return;
+		}
 		DrawCircle(Vector2.Zero, Boyut * 1.6f, new Color(Renk, 0.25f));
 		DrawCircle(Vector2.Zero, Boyut, Renk);
 		DrawCircle(Vector2.Zero, Boyut * 0.45f, Colors.White);
+	}
+}
+
+public partial class RuneDugum : Node2D
+{
+	public Color Renk;
+	public int Kenar = 6;
+	public override void _Draw()
+	{
+		const float r = 55f;
+		DrawArc(Vector2.Zero, r, 0, Mathf.Tau, 48, Renk, 3, true);
+		DrawArc(Vector2.Zero, r * 0.84f, 0, Mathf.Tau, 48, new Color(Renk, 0.55f), 2, true);
+		var pts = new Vector2[Kenar + 1];
+		for (int i = 0; i <= Kenar; i++) pts[i] = Vector2.Up.Rotated(Mathf.Tau * i / Kenar) * (r * 0.83f);
+		DrawPolyline(pts, Renk, 3, true);
+		for (int i = 0; i < Kenar; i++) DrawCircle(pts[i], 3, Colors.White);
 	}
 }
 
