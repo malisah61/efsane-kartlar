@@ -64,10 +64,11 @@ public class TakimUyesi
 }
 
 /// <summary>
-/// 5'e 5 otomatik savaş. Taraf 0 saldıran (oyuncu), taraf 1 savunan.
-/// Her tur canlı birimler hıza göre sırayla hareket eder; enerji 100 olunca ulti kullanılır.
-/// MaxTur sonunda kimse kazanmadıysa savunan kazanır.
+/// 5'e 5 sıralı savaş. Taraf 0 oyuncu, taraf 1 rakip.
+/// Elle modda oyuncunun hamlesini bekler; eski tekrarlar ve simülasyonlar otomatik kalır.
 /// </summary>
+public readonly record struct SavasHamlesi(int Kaynak, bool Ulti, int Hedef);
+
 public class Savas
 {
 	public const int MaxTur = 15;
@@ -78,6 +79,7 @@ public class Savas
 	public readonly List<Olay> Olaylar = new();
 	public int Kazanan = -1;
 	public int Tur;
+	public bool ZamanAsimi { get; private set; }
 	readonly Rng _rng;
 	List<Birim> _son = new();
 	readonly string _bonusMit;
@@ -132,70 +134,127 @@ public class Savas
 	IEnumerable<Birim> Canlilar(int taraf) => Birimler.Where(b => b.Taraf == taraf && b.Canli);
 	bool TarafBitti(int taraf) => !Canlilar(taraf).Any();
 
-	public void Oyna()
+	readonly Queue<Birim> _sira = new();
+	public Birim Bekleyen { get; private set; }
+	public bool Elle { get; private set; }
+	bool _basladi;
+	readonly List<SavasHamlesi> _hamleler = new();
+	public IReadOnlyList<SavasHamlesi> Hamleler => _hamleler;
+	public IEnumerable<Birim> Siradakiler => _sira.Where(b => b.Canli);
+	public bool UltiHazir => Bekleyen?.Enerji >= 100;
+
+	/// <summary>Eski otomatik savaşların rastgele sayı sırasını ve sonuçlarını korur.</summary>
+	public void Oyna() => Baslat(false);
+
+	public void Baslat(bool elle)
 	{
-		if (TarafBitti(0)) { Kazanan = 1; Olaylar.Add(new Olay { Tip = "bitis", Deger = 1 }); return; }
-		if (TarafBitti(1)) { Kazanan = 0; Olaylar.Add(new Olay { Tip = "bitis", Deger = 0 }); return; }
-		for (Tur = 1; Tur <= MaxTur && Kazanan < 0; Tur++)
+		if (_basladi) return;
+		_basladi = true;
+		Elle = elle;
+		// İki takım da boşsa eski kural: savunan kazanır.
+		if (TarafBitti(0)) { Bitir(1); return; }
+		if (TarafBitti(1)) { Bitir(0); return; }
+		Ilerle();
+	}
+
+	void Bitir(int taraf)
+	{
+		Kazanan = taraf;
+		Bekleyen = null;
+		Olaylar.Add(new Olay { Tip = "bitis", Deger = taraf });
+	}
+
+	void Ilerle()
+	{
+		while (Kazanan < 0)
 		{
-			Olaylar.Add(new Olay { Tip = "tur", Deger = Tur });
-			if (Tur > OfkeTur) Olaylar.Add(new Olay { Tip = "durum", Hedef = -1, Metin = $"Öfke! Hasar +%{(OfkeCarpan(Tur) - 1) * 100:0}" });
-			var sira = Birimler.Where(b => b.Canli)
-				.OrderByDescending(b => b.Hiz * (0.95f + 0.1f * _rng.Kesir()))
-				.ToList();
-			foreach (var b in sira)
+			if (TarafBitti(1)) { Bitir(0); return; }
+			if (TarafBitti(0)) { Bitir(1); return; }
+			if (_sira.Count == 0)
 			{
-				if (Kazanan >= 0) break;
-				if (!b.Canli) continue;
-				Hamle(b);
-				KontrolEt();
+				if (Tur == MaxTur)
+				{
+					float Oran(int t) => Birimler.Where(b => b.Taraf == t).Sum(b => b.Can) / MathF.Max(1, Birimler.Where(b => b.Taraf == t).Sum(b => b.MaxCan));
+					ZamanAsimi = true;
+					Olaylar.Add(new Olay { Tip = "durum", Hedef = -1, Metin = "Süre doldu" });
+					Bitir(Oran(0) > Oran(1) ? 0 : 1);
+					return;
+				}
+				Tur++;
+				Olaylar.Add(new Olay { Tip = "tur", Deger = Tur });
+				if (Tur > OfkeTur) Olaylar.Add(new Olay { Tip = "durum", Hedef = -1, Metin = $"Öfke! Hasar +%{(OfkeCarpan(Tur) - 1) * 100:0}" });
+				foreach (var siradaki in Birimler.Where(b => b.Canli)
+					.OrderByDescending(b => b.Hiz * (0.95f + 0.1f * _rng.Kesir())))
+					_sira.Enqueue(siradaki);
 			}
+			var b = _sira.Dequeue();
+			if (!b.Canli || !HamleyeHazirla(b)) continue;
+			if (Elle && b.Taraf == 0)
+			{
+				Bekleyen = b;
+				return;
+			}
+			if (b.Enerji >= 100) Ulti(b);
+			else NormalSaldiri(b);
+			SureAzalt(b);
 		}
-		if (Kazanan < 0)
-		{
-			// süre doldu: kalan can oranı yüksek olan kazanır (eşitlikte savunan)
-			float Oran(int t) => Birimler.Where(b => b.Taraf == t).Sum(b => b.Can) / MathF.Max(1, Birimler.Where(b => b.Taraf == t).Sum(b => b.MaxCan));
-			Kazanan = Oran(0) > Oran(1) ? 0 : 1;
-			Olaylar.Add(new Olay { Tip = "durum", Hedef = -1, Metin = "Süre doldu" });
-		}
-		Olaylar.Add(new Olay { Tip = "bitis", Deger = Kazanan });
 	}
 
-	void KontrolEt()
+	// Normal vuruş ve "tek" ulti için oyuncu ön/arka sıradan hedef seçebilir.
+	// Alay aktifken tek hedefli vuruşlar yalnızca alay edenlere gider.
+	// Alan, rastgele, en zayıf, kendi ve takım becerileri kartın kendi kuralını korur.
+	public bool HedefGerekli(bool ulti) =>
+		Bekleyen != null && (!ulti || Bekleyen.T.Etkiler.Any(e => e.Hedef == "tek"));
+
+	public IReadOnlyList<int> GecerliHedefler(bool ulti)
 	{
-		if (TarafBitti(1)) Kazanan = 0;
-		else if (TarafBitti(0)) Kazanan = 1;
+		if (!HedefGerekli(ulti) || (ulti && !UltiHazir)) return Array.Empty<int>();
+		var dusman = Canlilar(1 - Bekleyen.Taraf).ToList();
+		if (dusman.Any(h => h.Alayli)) dusman.RemoveAll(h => !h.Alayli);
+		return dusman.Select(h => h.Idx).ToArray();
 	}
 
-	void Hamle(Birim b)
+	public bool HamleYap(SavasHamlesi hamle)
 	{
-		// yanma/zehir hasarı hamle başında
+		var b = Bekleyen;
+		if (b == null || b.Idx != hamle.Kaynak || (hamle.Ulti && !UltiHazir)) return false;
+		if (HedefGerekli(hamle.Ulti) ? !GecerliHedefler(hamle.Ulti).Contains(hamle.Hedef) : hamle.Hedef != -1) return false;
+		var hedef = Bul(hamle.Hedef);
+		_hamleler.Add(hamle);
+		Bekleyen = null;
+		if (hamle.Ulti) Ulti(b, hedef);
+		else NormalSaldiri(b, hedef);
+		SureAzalt(b);
+		Ilerle();
+		return true;
+	}
+
+	bool HamleyeHazirla(Birim b)
+	{
 		foreach (var d in b.Durumlar.Where(d => d.Tip == "yanma").ToList())
 		{
 			HasarUygula(null, b, d.Deger, false, 0, "yanma", d.Sahip);
-			if (!b.Canli) return;
+			if (!b.Canli) return false;
 		}
 		var sersem = b.Durumlar.FirstOrDefault(d => d.Tip == "sersem");
-		if (sersem != null)
-		{
-			Olaylar.Add(new Olay { Tip = "atla", Kaynak = b.Idx, Metin = "Sersem!" });
-			sersem.Kalan--;
-			if (sersem.Kalan <= 0) b.Durumlar.Remove(sersem);
-			SureAzalt(b);
-			return;
-		}
-		if (b.Enerji >= 100) Ulti(b);
-		else NormalSaldiri(b);
+		if (sersem == null) return true;
+		Olaylar.Add(new Olay { Tip = "atla", Kaynak = b.Idx, Metin = "Sersem!" });
+		sersem.Kalan--;
+		if (sersem.Kalan <= 0) b.Durumlar.Remove(sersem);
 		SureAzalt(b);
+		return false;
 	}
 
 	void SureAzalt(Birim b)
 	{
+		float oncekiKalkan = b.Kalkan;
 		foreach (var d in b.Durumlar.Where(d => d.Tip != "sersem").ToList())
 		{
 			d.Kalan--;
 			if (d.Kalan <= 0) b.Durumlar.Remove(d);
 		}
+		if (b.Kalkan < oncekiKalkan)
+			Olaylar.Add(new Olay { Tip = "can_guncelle", Hedef = b.Idx, KalanCan = b.Can, KalanKalkan = b.Kalkan });
 	}
 
 	void EnerjiVer(Birim b, float miktar)
@@ -205,16 +264,16 @@ public class Savas
 		Olaylar.Add(new Olay { Tip = "enerji", Hedef = b.Idx, Deger = b.Enerji });
 	}
 
-	void NormalSaldiri(Birim b)
+	void NormalSaldiri(Birim b, Birim secilen = null)
 	{
-		var hedef = b.T.Sinif == "buyucu" ? RastgeleDusman(b, saygiAlay: true) : TekHedef(b);
+		var hedef = secilen ?? (b.T.Sinif == "buyucu" ? RastgeleDusman(b, saygiAlay: true) : TekHedef(b));
 		if (hedef == null) return;
 		Olaylar.Add(new Olay { Tip = "saldiri", Kaynak = b.Idx, Hedef = hedef.Idx });
 		Vur(b, hedef, 1f, 0f);
 		EnerjiVer(b, b.T.Sinif == "destek" ? 45 : 38);
 	}
 
-	void Ulti(Birim b)
+	void Ulti(Birim b, Birim secilen = null)
 	{
 		b.Enerji = 0;
 		Olaylar.Add(new Olay { Tip = "ulti", Kaynak = b.Idx, Metin = b.T.UltiAd });
@@ -222,7 +281,7 @@ public class Savas
 		_son = new List<Birim>();
 		foreach (var e in b.T.Etkiler)
 		{
-			var hedefler = Hedefler(b, e);
+			var hedefler = Hedefler(b, e, secilen);
 			switch (e.Tip)
 			{
 				case "hasar":
@@ -387,13 +446,13 @@ public class Savas
 		return d[_rng.Aralik(d.Count)];
 	}
 
-	List<Birim> Hedefler(Birim b, Etki e)
+	List<Birim> Hedefler(Birim b, Etki e, Birim secilen)
 	{
 		var dusman = Canlilar(1 - b.Taraf).ToList();
 		var dost = Canlilar(b.Taraf).ToList();
 		switch (e.Hedef)
 		{
-			case "tek": { var t = TekHedef(b); return t == null ? new() : new() { t }; }
+			case "tek": { var t = secilen == null ? TekHedef(b) : secilen.Canli ? secilen : null; return t == null ? new() : new() { t }; }
 			case "tum": return dusman;
 			case "arka": { var a = dusman.Where(x => !x.OnSira).ToList(); return a.Count > 0 ? a : dusman; }
 			case "en_zayif": return dusman.Count == 0 ? new() : new() { dusman.OrderBy(x => x.Can).First() };

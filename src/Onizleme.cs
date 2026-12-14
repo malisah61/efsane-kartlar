@@ -205,8 +205,8 @@ public static class DengeTesti
 			var a = RastgeleTakim(r, 20); var b = RastgeleTakim(r, 20);
 			var s = new Savas(a, b, (ulong)(i + 1));
 			s.Oyna();
-			turToplam += Math.Min(s.Tur - 1, Savas.MaxTur);
-			if (s.Tur > Savas.MaxTur) zamanAsimi++;
+			turToplam += s.Tur;
+			if (s.ZamanAsimi) zamanAsimi++;
 			if (s.Kazanan == 0) saldiranKazandi++;
 			foreach (var u in a) { oyun[u.Id]++; if (s.Kazanan == 0) kazanc[u.Id]++; }
 			foreach (var u in b) { oyun[u.Id]++; if (s.Kazanan == 1) kazanc[u.Id]++; }

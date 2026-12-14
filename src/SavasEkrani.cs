@@ -11,7 +11,7 @@ public partial class BirimKutu : Control
 {
 	public Birim B;
 	public float Can, MaxCan, Kalkan, Enerji;
-	public bool Olu, Aktif;
+	public bool Olu, Aktif, Hedef;
 
 	public override void _Draw()
 	{
@@ -25,6 +25,7 @@ public partial class BirimKutu : Control
 		var tex = Veri.Portre(t.Id);
 		if (tex != null) DrawTextureRect(tex, pr, false, Olu ? new Color(0.25f, 0.25f, 0.28f) : Colors.White);
 		DrawCircle(new Vector2(11, 11), 7, Veri.ElementRenk(t.Element));
+		if (Hedef) DrawRect(new Rect2(1, 1, w - 2, w - 2), Ui.Altin, false, 5);
 		float y = w + 3;
 		DrawRect(new Rect2(0, y, w, 9), new Color("0b0d18"));
 		if (!Olu)
@@ -49,7 +50,8 @@ public partial class Savasci : Node2D
 	public Vector2 Ev;          // yerindeki konum (ayak noktası)
 	public float Boy = 110;     // ekranda görünen boy
 	float _faz, _zaman;
-	public bool Sersem;
+	Tween _poz, _parlama;
+	public bool Sersem, Aktif, Hedef;
 
 	public int Yon => B.Taraf == 0 ? 1 : -1;   // oyuncu sağa, düşman sola bakar
 	public Vector2 Merkez => GlobalPosition + new Vector2(0, -Boy * 0.5f);
@@ -76,7 +78,8 @@ public partial class Savasci : Node2D
 		if (!Olu && Govde.Texture != null)
 		{
 			float olcek = Boy / Govde.Texture.GetHeight();
-			float nefes = 1f + 0.025f * Mathf.Sin(_zaman * 2.6f + _faz);
+			float agirlik = B.T.Sinif == "tank" ? 0.017f : 0.028f;
+			float nefes = 1f + agirlik * Mathf.Sin(_zaman * (B.T.Sinif == "tank" ? 2.1f : 3.1f) + _faz);
 			Govde.Scale = new Vector2(olcek * Yon * (2f - nefes), olcek * nefes);
 		}
 		QueueRedraw();
@@ -87,6 +90,8 @@ public partial class Savasci : Node2D
 		// gölge
 		DrawSetTransform(Vector2.Zero, 0, new Vector2(1, 0.3f));
 		DrawCircle(Vector2.Zero, Boy * 0.32f, new Color(0, 0, 0, Olu ? 0.15f : 0.35f));
+		if (!Olu && (Aktif || Hedef))
+			DrawArc(Vector2.Zero, Boy * 0.34f, 0, Mathf.Tau, 48, Hedef ? new Color("ffb55c") : Ui.Altin, 4, true);
 		DrawSetTransform(Vector2.Zero, 0, Vector2.One);
 		if (Olu) return;
 		// can çubuğu başın üstünde
@@ -106,21 +111,35 @@ public partial class Savasci : Node2D
 
 	public void Parla(Color c, float sure)
 	{
+		_parlama?.Kill();
 		Govde.Modulate = c;
-		var tw = CreateTween();
-		tw.TweenProperty(Govde, "modulate", Colors.White, sure);
+		_parlama = CreateTween();
+		_parlama.TweenProperty(Govde, "modulate", Colors.White, sure);
+	}
+
+	// Sprite'ın ayak ekseni etrafında hazırlık, darbe ve toparlanma pozu.
+	public void Poz(float aci, Vector2 kayma, float giris, float donus)
+	{
+		if (Olu) return;
+		_poz?.Kill();
+		_poz = CreateTween();
+		_poz.TweenProperty(Govde, "rotation", aci * Yon, giris).SetTrans(Tween.TransitionType.Quad);
+		_poz.Parallel().TweenProperty(Govde, "position", new Vector2(kayma.X * Yon, kayma.Y), giris);
+		_poz.TweenProperty(Govde, "rotation", 0f, donus).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
+		_poz.Parallel().TweenProperty(Govde, "position", Vector2.Zero, donus);
 	}
 
 	public void Geri(float hiz)
 	{
-		var tw = CreateTween();
-		tw.TweenProperty(this, "position", Ev + new Vector2(-Yon * 14, 0), 0.06f / hiz);
-		tw.TweenProperty(this, "position", Ev, 0.14f / hiz);
+		Poz(-0.16f, new Vector2(-12, -4), 0.06f / hiz, 0.17f / hiz);
 	}
 
 	public void Dus(float hiz)
 	{
 		Olu = true;
+		_poz?.Kill();
+		_parlama?.Kill();
+		Govde.Modulate = Colors.White;
 		var tw = CreateTween().SetParallel();
 		tw.TweenProperty(Govde, "rotation", -Yon * 1.45f, 0.35f / hiz).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.In);
 		tw.TweenProperty(Govde, "position", new Vector2(-Yon * 20, -6), 0.35f / hiz);
@@ -138,14 +157,28 @@ public partial class SavasEkrani : Control
 	public Action<bool> Bitti;
 	public float Hiz = 1f;
 	public bool Atla;
+	public bool OyuncuKontrolu;
 
 	const float SahneUst = 70, SahneBoy = 730;
 	readonly Dictionary<int, Savasci> _savascilar = new();
 	readonly Dictionary<int, BirimKutu> _kutular = new();
 	Node2D _sahne, _efekt;
 	Label _turEtiket, _ultiEtiket;
-	int _ultiKaynak = -1;
 	bool _ultiYakinYapildi;
+	Label _komut, _siraEtiket;
+	Tween _sarsinti;
+	Button _normal, _ulti;
+	readonly Dictionary<int, Button> _hedefDugmeleri = new();
+	readonly HashSet<int> _hedefler = new();
+	TaskCompletionSource<bool> _hamleBekle;
+	bool? _ultiSecimi;
+
+	public override void _ExitTree()
+	{
+		var bekleyen = _hamleBekle;
+		_hamleBekle = null;
+		bekleyen?.TrySetResult(false);
+	}
 
 	public override void _Ready()
 	{
@@ -167,7 +200,7 @@ public partial class SavasEkrani : Control
 			});
 		}
 		// sahnenin alt kenarına koyu geçiş
-		var gecis = new ColorRect { Color = new Color(0, 0, 0, 0.0f), Size = new Vector2(720, SahneBoy) };
+		var gecis = new ColorRect { Color = new Color(0, 0, 0, 0.0f), Size = new Vector2(720, SahneBoy), MouseFilter = MouseFilterEnum.Ignore };
 		_sahne.AddChild(gecis);
 
 		foreach (var b in S.Birimler.OrderBy(b => Konum(b).Y))
@@ -207,7 +240,7 @@ public partial class SavasEkrani : Control
 		for (int taraf = 1; taraf >= 0; taraf--)
 		{
 			var et = Ui.Etiket(taraf == 0 ? "Takımın" : "Düşman", 18, taraf == 0 ? Ui.Yesil : Ui.Kirmizi);
-			float y = SahneUst + SahneBoy + 14 + (1 - taraf) * 168;
+			float y = SahneUst + SahneBoy + 14 + (1 - taraf) * (OyuncuKontrolu ? 145 : 168);
 			et.Position = new Vector2(16, y); et.Size = new Vector2(120, 24);
 			AddChild(et);
 			foreach (var b in S.Birimler.Where(b => b.Taraf == taraf))
@@ -216,7 +249,21 @@ public partial class SavasEkrani : Control
 				k.Size = new Vector2(108, 130);
 				k.Position = new Vector2(104 + b.Konum * 122, y);
 				_kutular[b.Idx] = k;
+				k.MouseFilter = MouseFilterEnum.Ignore;
 				AddChild(k);
+				if (OyuncuKontrolu)
+				{
+					int hedef = b.Idx;
+					var hedefDugme = new Button
+					{
+						Flat = true, Disabled = true, Position = k.Position, Size = k.Size, FocusMode = FocusModeEnum.None,
+						MouseFilter = MouseFilterEnum.Ignore, TooltipText = b.T.Ad,
+					};
+					hedefDugme.Name = $"Hedef{hedef}";
+					hedefDugme.Pressed += () => HedefSec(hedef);
+					_hedefDugmeleri[hedef] = hedefDugme;
+					AddChild(hedefDugme);
+				}
 			}
 		}
 
@@ -226,12 +273,98 @@ public partial class SavasEkrani : Control
 		AddChild(alt);
 		Button hizB = null;
 		hizB = Ui.Dugme("Hız 1x", () => { Hiz = Hiz >= 3 ? 1 : Hiz + 1; hizB.Text = $"Hız {Hiz:0}x"; }, new Color("444c78"));
-		alt.AddChild(Ui.Genis(hizB));
-		alt.AddChild(Ui.Genis(Ui.Dugme("Atla", () => Atla = true, new Color("6a4c8a"))));
+		alt.AddChild(Ui.Genis(hizB, OyuncuKontrolu ? 0.55f : 1f));
+		if (OyuncuKontrolu)
+		{
+			_siraEtiket = Ui.Etiket("", 18, Colors.White, HorizontalAlignment.Center);
+			_siraEtiket.Position = new Vector2(8, SahneUst + 9);
+			_siraEtiket.Size = new Vector2(704, 31);
+			_siraEtiket.AddThemeConstantOverride("outline_size", 5);
+			_siraEtiket.MouseFilter = MouseFilterEnum.Ignore;
+			AddChild(_siraEtiket);
+			_komut = Ui.Etiket("", 21, Colors.White, HorizontalAlignment.Center);
+			_komut.Position = new Vector2(8, Size.Y - 151);
+			_komut.Size = new Vector2(704, 53);
+			_komut.MouseFilter = MouseFilterEnum.Ignore;
+			AddChild(_komut);
+			_normal = Ui.Dugme("Normal Saldırı", () => HamleSec(false), new Color("2f6f7a"), 21, 64);
+			_ulti = Ui.Dugme("Özel Güç", () => HamleSec(true), new Color("79528d"), 21, 64);
+			_normal.Name = "NormalSaldiri";
+			_ulti.Name = "OzelGuc";
+			alt.AddChild(Ui.Genis(_normal, 1.15f));
+			alt.AddChild(Ui.Genis(_ulti, 1.15f));
+			KomutYenile();
+			S.Baslat(true);
+		}
+		else alt.AddChild(Ui.Genis(Ui.Dugme("Atla", () => Atla = true, new Color("6a4c8a"))));
 
 		Ses.Muzik(Boss ? "boss" : Arka switch { "yunan" or "japon" => "savas3", "iskandinav" or "cin" => "savas2", _ => "savas1" });
 		Ses.Konus("anons_basla");
 		_ = Oynat();
+	}
+
+	public override void _GuiInput(InputEvent e)
+	{
+		if (_hedefler.Count == 0 || e is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } m) return;
+		var noktasi = m.Position - _sahne.Position;
+		var secim = _hedefler.Select(i => _savascilar[i])
+			.Where(s => new Rect2(s.Position + new Vector2(-s.Boy * 0.42f, -s.Boy), new Vector2(s.Boy * 0.84f, s.Boy + 14)).HasPoint(noktasi))
+			.OrderBy(s => (s.Position - new Vector2(0, s.Boy * 0.5f)).DistanceSquaredTo(noktasi)).FirstOrDefault();
+		if (secim == null) return;
+		AcceptEvent();
+		HedefSec(secim.B.Idx);
+	}
+
+	void KomutYenile()
+	{
+		var b = _hamleBekle == null ? null : S.Bekleyen;
+		_hedefler.Clear();
+		if (b != null && _ultiSecimi.HasValue)
+			_hedefler.UnionWith(S.GecerliHedefler(_ultiSecimi.Value));
+		foreach (var (idx, k) in _kutular)
+		{
+			k.Aktif = b?.Idx == idx;
+			k.Hedef = _hedefler.Contains(idx);
+			k.QueueRedraw();
+			var s = _savascilar[idx];
+			s.Aktif = k.Aktif; s.Hedef = k.Hedef;
+			_hedefDugmeleri[idx].Disabled = !k.Hedef;
+			_hedefDugmeleri[idx].MouseFilter = k.Hedef ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+		}
+		_normal.Disabled = b == null;
+		_ulti.Disabled = b == null || !S.UltiHazir;
+		_normal.Text = _ultiSecimi == false ? "Hedefi seç" : "Normal Saldırı";
+		_ulti.Text = b == null ? "Özel Güç" : S.UltiHazir ? (_ultiSecimi == true ? "Hedefi seç" : "Özel Güç • Hazır") : $"Özel Güç • %{b.Enerji:0}";
+		_komut.Text = b == null ? "Hamleler oynatılıyor…" :
+			_ultiSecimi.HasValue ? $"{b.T.Ad} • {(_ultiSecimi == true ? b.T.UltiAd : "Normal saldırı")}\nParlayan düşmana dokun" :
+			$"Sıra sende: {b.T.Ad}" + (S.UltiHazir ? $"\nÖzel güç: {b.T.UltiAd}" : "\nHamleni seç");
+		_siraEtiket.Text = b == null ? "" :
+			"Sıra: " + string.Join("  ›  ", new[] { b.T.Ad }.Concat(S.Siradakiler.Take(2).Select(x => x.T.Ad)));
+		if (b != null) _ulti.TooltipText = Veri.UltiAciklama(b.T);
+	}
+
+	void HamleSec(bool ulti)
+	{
+		if (_hamleBekle == null || S.Bekleyen == null || (ulti && !S.UltiHazir)) return;
+		if (!S.HedefGerekli(ulti)) { HamleGonder(ulti, -1); return; }
+		_ultiSecimi = _ultiSecimi == ulti ? null : ulti;
+		KomutYenile();
+	}
+
+	void HedefSec(int hedef)
+	{
+		if (_ultiSecimi.HasValue && _hedefler.Contains(hedef)) HamleGonder(_ultiSecimi.Value, hedef);
+	}
+
+	void HamleGonder(bool ulti, int hedef)
+	{
+		if (_hamleBekle == null || S.Bekleyen is not Birim b ||
+			!S.HamleYap(new SavasHamlesi(b.Idx, ulti, hedef))) return;
+		var eski = _hamleBekle;
+		_hamleBekle = null;
+		_ultiSecimi = null;
+		KomutYenile();
+		eski.TrySetResult(true);
 	}
 
 	/// <summary>Oyuncu solda, düşman sağda. Ön sıra (0-1) ortaya yakın, arka sıra (2-4) kenarda.</summary>
@@ -242,6 +375,13 @@ public partial class SavasEkrani : Control
 		float y = on ? (b.Konum == 0 ? 548 : 672) : 472 + (b.Konum - 2) * 112;
 		if (b.Taraf == 1) x = 720 - x;
 		return new Vector2(x, y);
+	}
+
+	void SahneyiSars(float guc, float sure)
+	{
+		_sarsinti?.Kill();
+		_sahne.Position = new Vector2(0, SahneUst);
+		_sarsinti = Efekt.Sarsinti(_sahne, guc, sure / Hiz);
 	}
 
 	float Sure(float s) => Atla ? 0 : s / Hiz;
@@ -299,15 +439,69 @@ public partial class SavasEkrani : Control
 		tw.TweenCallback(Callable.From(kok.QueueFree));
 	}
 
-	static bool Yakin(Birim b) => b.T.Sinif is "tank" or "savasci";
-	static bool Yildirimli(Birim b) => b.T.Id is "zeus" or "thor" or "odin";
+	enum Profil { Kesik, Agir, Pence, Ok, Buyu }
+
+	static Profil Animasyon(Birim b) => b.T.Id switch
+	{
+		"artemis" or "apollon" or "akinci" or "amazon" => Profil.Ok,
+		"asena" or "fenrir" or "kerberos" or "bastet" or "sekhmet" or "akrep" => Profil.Pence,
+		"thor" or "ymir" or "minotor" or "herakles" or "tepegoz" => Profil.Agir,
+		_ => b.T.Sinif switch { "tank" => Profil.Agir, "savasci" => Profil.Kesik, _ => Profil.Buyu },
+	};
+
+	static bool Yakin(Profil p) => p is Profil.Kesik or Profil.Agir or Profil.Pence;
+	static bool Yildirimli(Birim b) => b.T.Id is "zeus" or "thor" or "raijin";
+
+	static Color ImzaRengi(Birim b) => b.T.Id switch
+	{
+		"medusa" => new Color("b9d39b"), "anubis" or "hades" => new Color("ad87ef"),
+		"artemis" => new Color("c8dcff"), "ra" or "amaterasu" => new Color("ffd56c"),
+		"sahmeran" => new Color("9bd84e"), "odin" => new Color("91e8ef"),
+		"zeus" or "thor" or "raijin" => new Color("bfe4ff"),
+		_ => Efekt.ElementRengi(b.T.Element),
+	};
+
+	void Imza(Savasci s, Savasci h, Color renk)
+	{
+		var merkez = h.Position + new Vector2(0, -h.Boy * 0.48f);
+		switch (s.B.T.Id)
+		{
+			case "ra": case "amaterasu":
+				Efekt.Halka(_efekt, merkez, renk, 6, 84, 0.34f / Hiz, 8);
+				Efekt.Patlama(_efekt, merkez, renk, 20, 190, 7, 0.42f, 80);
+				break;
+			case "odin":
+				Efekt.Rune(_efekt, merkez, renk, 0.5f / Hiz, 6);
+				break;
+			case "medusa":
+				Efekt.Rune(_efekt, merkez, renk, 0.42f / Hiz, 4);
+				h.Parla(new Color("a9b3a0"), 0.4f / Hiz);
+				break;
+			case "anubis": case "hades":
+				Efekt.Rune(_efekt, merkez, renk, 0.48f / Hiz, 3);
+				Efekt.Yukselen(_efekt, h.Position, renk, 13, 24);
+				break;
+			case "sahmeran":
+				Efekt.Patlama(_efekt, merkez, renk, 15, 100, 9, 0.55f, -35);
+				break;
+		}
+	}
 
 	async Task Oynat()
 	{
 		await Bekle(0.6f);
-		foreach (var o in S.Olaylar)
+		int i = 0;
+		while (IsInsideTree())
 		{
-			if (!IsInsideTree()) return;
+			if (i >= S.Olaylar.Count)
+			{
+				if (!OyuncuKontrolu || S.Bekleyen == null) return;
+				_hamleBekle = new TaskCompletionSource<bool>();
+				KomutYenile();
+				if (!await _hamleBekle.Task) return;
+				continue;
+			}
+			var o = S.Olaylar[i++];
 			if (Atla) { HizliUygula(o); if (o.Tip == "bitis") { Ses.Efekt(o.Deger == 0 ? "zafer" : "yenilgi", 0, 1, 0); Ses.Konus(o.Deger == 0 ? "anons_zafer" : "anons_yenilgi"); Bitti?.Invoke(o.Deger == 0); return; } continue; }
 			switch (o.Tip)
 			{
@@ -319,10 +513,11 @@ public partial class SavasEkrani : Control
 				case "ulti":
 				{
 					var s = _savascilar[o.Kaynak];
-					_ultiKaynak = o.Kaynak; _ultiYakinYapildi = false;
+					_ultiYakinYapildi = false;
 					Ses.Konus(s.B.T.Id);
 					Ses.Efekt("buyu", -4, 0.7f);
-					foreach (var k in _kutular.Values) { k.Aktif = k.B.Idx == o.Kaynak; k.QueueRedraw(); }
+					if (!OyuncuKontrolu)
+						foreach (var k in _kutular.Values) { k.Aktif = k.B.Idx == o.Kaynak; k.QueueRedraw(); }
 					bool yakinPlan = Hiz < 3 && !Atla;
 					if (yakinPlan) UltiYakinPlan(s.B, o.Metin);
 					_ultiEtiket.Text = yakinPlan ? "" : $"{s.B.T.Ad}: {o.Metin}!";
@@ -330,7 +525,8 @@ public partial class SavasEkrani : Control
 					var tw = CreateTween();
 					tw.TweenInterval(1.1f / Hiz);
 					tw.TweenProperty(_ultiEtiket, "modulate:a", 0f, 0.3f / Hiz);
-					var renk = Efekt.ElementRengi(s.B.T.Element);
+					var renk = ImzaRengi(s.B);
+					s.Poz(-0.14f, new Vector2(-5, -13), 0.17f / Hiz, 0.2f / Hiz);
 					s.Parla(new Color(2.2f, 2.0f, 1.4f), 0.5f / Hiz);
 					Efekt.Yukselen(_efekt, s.Position + new Vector2(0, -10), renk, 26, 30);
 					Efekt.Halka(_efekt, s.Position + new Vector2(0, -s.Boy * 0.5f), renk, 10, 90, 0.5f / Hiz, 4);
@@ -345,34 +541,41 @@ public partial class SavasEkrani : Control
 				{
 					var s = _savascilar[o.Kaynak]; var h = _savascilar[o.Hedef];
 					bool ulti = o.Metin == "ulti";
-					var renk = Efekt.ElementRengi(s.B.T.Element);
+					var profil = Animasyon(s.B);
+					var renk = ulti ? ImzaRengi(s.B) : Efekt.ElementRengi(s.B.T.Element);
 					if (ulti && Yildirimli(s.B))
 					{
-						Efekt.Yildirim(_efekt, h.Position + new Vector2(0, -h.Boy * 0.4f), new Color("bfe4ff"));
+						s.Poz(0.14f, new Vector2(8, -8), 0.11f / Hiz, 0.2f / Hiz);
+						Efekt.Yildirim(_efekt, h.Position + new Vector2(0, -h.Boy * 0.4f), renk);
 						Ses.Efekt("yildirim", 0, 1, 0.15f);
-						Efekt.Sarsinti(_sahne, 6, 0.2f);
+						SahneyiSars(6, 0.2f);
 						await Bekle(0.12f);
 					}
-					else if (Yakin(s.B) && (!ulti || !_ultiYakinYapildi))
+					else if (Yakin(profil) && (!ulti || !_ultiYakinYapildi))
 					{
 						if (ulti) _ultiYakinYapildi = true;
-						await Hucum(s, h, renk);
+						await Hucum(s, h, renk, profil, ulti);
 					}
-					else if (ulti && Yakin(s.B))
+					else if (Yakin(profil))
 					{
 						Efekt.Kesik(_efekt, h.Position + new Vector2(0, -h.Boy * 0.5f), renk, s.Yon > 0);
+						Imza(s, h, renk);
 						Ses.Efekt("kilic", -3, 1.1f);
 						await Bekle(0.08f);
 					}
 					else
 					{
-						// büyücü/destek: büyü topu
+						bool ok = profil == Profil.Ok;
+						s.Poz(ok ? -0.12f : 0.09f, new Vector2(ok ? -9 : 5, ok ? 0 : -10), 0.1f / Hiz, 0.15f / Hiz);
 						s.Parla(new Color(1.6f, 1.6f, 1.6f), 0.2f / Hiz);
 						var bas = s.Position + new Vector2(s.Yon * 24, -s.Boy * 0.6f);
 						var son = h.Position + new Vector2(0, -h.Boy * 0.5f);
-						Ses.Efekt("buyu", ulti ? 0 : -5, ulti ? 1f : 1.25f);
-						await Efekt.Mermi(_efekt, bas, son, renk, Sure(ulti ? 0.22f : 0.3f), ulti ? 12 : 8);
-						Efekt.Patlama(_efekt, son, renk, ulti ? 30 : 14, ulti ? 300 : 180, ulti ? 8 : 5, 0.45f, 250);
+						if (!ok) Efekt.Halka(_efekt, bas, renk, 5, 26, 0.2f / Hiz, 3);
+						await Bekle(ok ? 0.11f : 0.08f);
+						Ses.Efekt("buyu", ulti ? 0 : -5, ok ? 1.5f : 1f);
+						await Efekt.Mermi(_efekt, bas, son, renk, Sure(ulti ? 0.22f : 0.3f), ulti ? 12 : 8, ok);
+						Efekt.Patlama(_efekt, son, renk, ulti ? 24 : 12, ulti ? 260 : 150, ulti ? 8 : 5, 0.4f, 250);
+						if (ulti) Imza(s, h, renk);
 						Ses.Efekt(Ses.ElementEfekti(s.B.T.Element), ulti ? 0 : -7, 1, 0.1f);
 					}
 					break;
@@ -395,13 +598,17 @@ public partial class SavasEkrani : Control
 						var renk = kaynak != null ? Efekt.ElementRengi(kaynak.B.T.Element) : Colors.White;
 						Efekt.Patlama(_efekt, h.Position + new Vector2(0, -h.Boy * 0.5f), renk.Lerp(Colors.White, 0.3f), o.Kritik ? 22 : 10, 200, 5, 0.35f, 400,
 							80, new Vector2(kaynak != null ? kaynak.Yon : 1, -0.4f));
-						if (o.Kritik) { Efekt.Sarsinti(_sahne, 9, 0.22f); Ses.Efekt("kritik", 0, 1, 0.1f); }
+						if (o.Kritik) { SahneyiSars(9, 0.22f); Ses.Efekt("kritik", 0, 1, 0.1f); }
 					}
 					var yr = o.Metin == "yanma" ? new Color("ff9a3a") : o.Kritik ? Ui.Altin : o.Ustunluk > 0 ? new Color("ff7b7b") : Colors.White;
 					Yazi(h, $"-{o.Deger:0}" + (o.Kritik ? "!" : ""), yr, o.Kritik ? 38 : 28);
 					await Bekle(0.2f);
 					break;
 				}
+
+				case "can_guncelle":
+					Guncelle(o.Hedef, o.KalanCan, o.KalanKalkan);
+					break;
 
 				case "iyiles":
 				{
@@ -482,18 +689,43 @@ public partial class SavasEkrani : Control
 		}
 	}
 
-	/// <summary>Yakın dövüşçü hedefin önüne koşar, vurur ve hemen döner (dönüş beklenmez).</summary>
-	async Task Hucum(Savasci s, Savasci h, Color renk)
+	/// <summary>Yakın profiller: kılıç atılımı, sıçrayan pençe veya ağır yere iniş.</summary>
+	async Task Hucum(Savasci s, Savasci h, Color renk, Profil profil, bool ulti)
 	{
-		var hedefNokta = h.Position + new Vector2(-s.Yon * 62, 4);
+		bool agir = profil == Profil.Agir, pence = profil == Profil.Pence;
+		var ayak = h.Position + new Vector2(-s.Yon * 62, 4);
+		var merkez = h.Position + new Vector2(-s.Yon * 10, -h.Boy * 0.55f);
+		s.ZIndex = 8;
+		s.Poz(-0.2f, new Vector2(-6, 4), 0.08f / Hiz, 0.12f / Hiz);
 		var tw = s.CreateTween();
-		tw.TweenProperty(s, "position", hedefNokta, 0.16f / Hiz).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.In);
+		tw.TweenProperty(s, "position", s.Ev + new Vector2(-s.Yon * 12, 3), 0.075f / Hiz);
+		if (pence || agir)
+			tw.TweenProperty(s, "position", s.Ev.Lerp(ayak, 0.58f) + new Vector2(0, agir ? -70 : -44), 0.11f / Hiz).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+		tw.TweenProperty(s, "position", ayak, (pence || agir ? 0.1f : 0.15f) / Hiz).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.In);
 		await ToSignal(tw, Tween.SignalName.Finished);
-		Efekt.Kesik(_efekt, h.Position + new Vector2(-s.Yon * 10, -h.Boy * 0.55f), renk, s.Yon > 0);
-		Ses.Efekt(s.B.T.Sinif == "tank" ? "darbe" : "kilic", -2, 1, 0.05f);
+
+		s.Poz(agir ? 0.29f : 0.39f, new Vector2(14, agir ? 6 : -4), 0.055f / Hiz, 0.14f / Hiz);
+		if (agir)
+		{
+			Efekt.Halka(_efekt, h.Position, renk, 12, ulti ? 102 : 68, 0.26f / Hiz, 7);
+			Efekt.Patlama(_efekt, h.Position, renk, 17, 180, 6, 0.34f, 410);
+			SahneyiSars(ulti ? 9 : 5, 0.17f);
+		}
+		else
+		{
+			Efekt.Kesik(_efekt, merkez, renk, s.Yon > 0);
+			if (pence)
+			{
+				Efekt.Kesik(_efekt, merkez + new Vector2(-s.Yon * 15, 12), renk.Lightened(0.28f), s.Yon > 0);
+				Efekt.Kesik(_efekt, merkez + new Vector2(s.Yon * 14, -12), renk, s.Yon > 0);
+			}
+		}
+		if (ulti) Imza(s, h, renk);
+		Ses.Efekt(agir ? "darbe" : "kilic", -2, pence ? 1.2f : 1f, 0.05f);
+		// Hasar olayı hemen oynayabilir; dönüş tween'i bağımsız ama sonraki hamleden önce biter.
 		var don = s.CreateTween();
-		don.TweenInterval(0.12f / Hiz);
-		don.TweenProperty(s, "position", s.Ev, 0.2f / Hiz).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+		don.TweenProperty(s, "position", s.Ev, 0.17f / Hiz).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+		don.TweenCallback(Callable.From(() => s.ZIndex = 0));
 	}
 
 	/// <summary>"Atla" basılınca olayları animasyonsuz uygular.</summary>
@@ -501,7 +733,7 @@ public partial class SavasEkrani : Control
 	{
 		switch (o.Tip)
 		{
-			case "hasar": case "iyiles": case "kalkan": Guncelle(o.Hedef, o.KalanCan, o.KalanKalkan); break;
+			case "hasar": case "iyiles": case "kalkan": case "can_guncelle": Guncelle(o.Hedef, o.KalanCan, o.KalanKalkan); break;
 			case "enerji": _savascilar[o.Hedef].Enerji = o.Deger; _kutular[o.Hedef].Enerji = o.Deger; _kutular[o.Hedef].QueueRedraw(); break;
 			case "olum":
 				var h = _savascilar[o.Hedef];

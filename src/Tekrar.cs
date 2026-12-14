@@ -5,15 +5,15 @@ using Godot;
 
 namespace EfsaneKartlar;
 
-/// <summary>Bir savaşı yeniden oynatmak için gereken her şey: tohum + iki takım + etkinlik bonusu.
-/// Savaş deterministik olduğu için aynı girdiler aynı savaşı üretir.</summary>
+/// <summary>Takımlar, tohum, bonus ve varsa oyuncunun seçtiği hamleler.</summary>
 public class SavasKaydi
 {
 	public string Baslik = "", Arka = "turk", Tur = "hikaye", Zaman = "", BonusMit;
-	public bool Boss, Kazandi, Favori;
+	public bool Boss, Kazandi, Favori, Elle;
 	public ulong Tohum;
 	public float BonusOran;
 	public List<TakimUyesi> A = new(), B = new();
+	public List<SavasHamlesi> Hamleler = new();
 
 	public Savas Kur() => new(A, B, Tohum, BonusMit, BonusOran);
 
@@ -21,8 +21,24 @@ public class SavasKaydi
 	{
 		["b"] = Baslik, ["a"] = Arka, ["t"] = Tur, ["z"] = Zaman, ["m"] = BonusMit ?? "", ["o"] = BonusOran,
 		["boss"] = Boss, ["k"] = Kazandi, ["f"] = Favori, ["s"] = Tohum.ToString(),
-		["ta"] = TakimKodla(A), ["tb"] = TakimKodla(B),
+		["ta"] = TakimKodla(A), ["tb"] = TakimKodla(B), ["elle"] = Elle, ["h"] = HamleKodla(),
 	};
+
+	Godot.Collections.Array HamleKodla()
+	{
+		var a = new Godot.Collections.Array();
+		foreach (var h in Hamleler) a.Add(new Godot.Collections.Array { h.Kaynak, h.Ulti, h.Hedef });
+		return a;
+	}
+
+	public bool SimuleEt(Savas s)
+	{
+		s.Baslat(Elle);
+		if (Elle)
+			foreach (var hamle in Hamleler)
+				if (!s.HamleYap(hamle)) return false;
+		return s.Kazanan >= 0;
+	}
 
 	public static Godot.Collections.Array TakimKodla(List<TakimUyesi> t)
 	{
@@ -51,10 +67,18 @@ public class SavasKaydi
 			BonusMit = S("m") == "" ? null : S("m"), BonusOran = d.ContainsKey("o") ? (float)d["o"].AsDouble() : 0f,
 			Boss = d.ContainsKey("boss") && d["boss"].AsBool(), Kazandi = d.ContainsKey("k") && d["k"].AsBool(),
 			Favori = d.ContainsKey("f") && d["f"].AsBool(),
+			Elle = d.ContainsKey("elle") && d["elle"].AsBool(),
 		};
 		ulong.TryParse(S("s"), out k.Tohum);
 		if (d.ContainsKey("ta")) k.A = TakimCoz(d["ta"].AsGodotArray());
 		if (d.ContainsKey("tb")) k.B = TakimCoz(d["tb"].AsGodotArray());
+		if (k.Elle && d.ContainsKey("h"))
+			foreach (var x in d["h"].AsGodotArray())
+			{
+				var h = x.AsGodotArray();
+				if (h.Count == 3) k.Hamleler.Add(new SavasHamlesi(h[0].AsInt32(), h[1].AsBool(), h[2].AsInt32()));
+				if (k.Hamleler.Count >= Savas.MaxTur * 5) break;
+			}
 		return k;
 	}
 }

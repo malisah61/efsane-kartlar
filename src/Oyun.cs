@@ -42,6 +42,11 @@ public partial class Oyun : Control
 			if (arg.StartsWith("--denge=")) { DengeTesti.Calistir(arg.Substring(8)); GetTree().Quit(); return; }
 			if (arg.StartsWith("--ilerleme=")) { Simulasyon.Calistir(arg.Substring(11)); GetTree().Quit(); return; }
 			if (arg.StartsWith("--onizleme=")) { Kayit.KayitKapali = true; Kayit.YeniOyun(); _ = Onizleme.Cek(this, arg.Substring(11)); }
+			if (arg == "--savas-testi")
+			{
+				Callable.From(() => { _ = SavasTesti.Calistir(this); }).CallDeferred();
+				return;
+			}
 			if (arg.StartsWith("--sunucu-testi="))
 			{
 				Sunucu.Kur(this);
@@ -406,7 +411,7 @@ public partial class Oyun : Control
 		up.AddChild(uv);
 		uv.AddChild(Ui.Etiket($"Ulti: {t.UltiAd}", 24, Ui.Altin));
 		uv.AddChild(Ui.Etiket(Veri.UltiAciklama(t), 20));
-		uv.AddChild(Ui.Etiket("Enerji 100 olunca otomatik kullanılır.", 16, Ui.Soluk));
+		uv.AddChild(Ui.Etiket("Enerji 100 dolunca kendi sıranda kullanabilirsin.", 16, Ui.Soluk));
 		if (s != null || rakip) v.AddChild(UstalikPaneli(rakip ? null : s, ustSv));
 		if (t.Unvan != "") bilgi.AddChild(Ui.Etiket(t.Unvan, 20, new Color("e8d9a8")));
 		int bagSay = Veri.KartBaglari(t.Id).Count();
@@ -1060,15 +1065,16 @@ public partial class Oyun : Control
 			B = dusman.Select(u => u == null ? null : new TakimUyesi(u.Id, u.Seviye, u.Yildiz, u.Ustalik)).ToList(),
 		};
 		var s = kayit.Kur();
-		s.Oyna();
-		kayit.Kazandi = s.Kazanan == 0;
-		Tekrar.Ekle(kayit);
-		_sonSavas = s; _sonKayit = kayit;
 		Kayit.P.GunlukSavas++;
 		_katlaAltin = 0;
-		var ekran = new SavasEkrani { S = s, Baslik = baslik, Arka = arka, Boss = boss };
+		var ekran = new SavasEkrani { S = s, Baslik = baslik, Arka = arka, Boss = boss, OyuncuKontrolu = true };
 		ekran.Bitti = async kazandi =>
 		{
+			kayit.Kazandi = kazandi;
+			kayit.Elle = true;
+			kayit.Hamleler.AddRange(s.Hamleler);
+			Tekrar.Ekle(kayit);
+			_sonSavas = s; _sonKayit = kayit;
 			Ses.Muzik("menu");
 			if (kazandi) Ses.Efekt("para", 0, 1, 0);
 			List<string> satirlar;

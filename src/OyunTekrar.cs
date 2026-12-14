@@ -77,13 +77,13 @@ public partial class Oyun
 		Pencere(v);
 	}
 
-	/// <summary>Kayıtlı bir savaşı aynı tohum ve takımlarla yeniden oynatır. Ödül, enerji, görev yok.</summary>
+	/// <summary>Kayıtlı savaşı aynı tohum, takımlar ve oyuncu hamleleriyle yeniden oynatır. Ödül, enerji, görev yok.</summary>
 	void TekrarIzle(SavasKaydi k, bool sonuctan)
 	{
 		var a = GecerliTakim(k.A); var b = GecerliTakim(k.B);
 		if (a.All(x => x == null) || b.All(x => x == null)) { Mesaj("Bu tekrar artık oynatılamıyor"); return; }
 		var s = new Savas(a, b, k.Tohum, k.BonusMit, k.BonusOran);
-		s.Oyna();
+		if (!k.SimuleEt(s)) { Mesaj("Bu tekrar artık oynatılamıyor"); return; }
 		var ekran = new SavasEkrani { S = s, Baslik = "Tekrar • " + k.Baslik, Arka = k.Arka, Boss = k.Boss };
 		ekran.Bitti = kazandi =>
 		{
