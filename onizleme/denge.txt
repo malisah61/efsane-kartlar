@@ -1,5 +1,5 @@
 Rastgele takımlar, seviye 20, 6000 savaş
-Ortalama tur: 9.5   zaman aşımı: %8.4   saldıran kazanma: %50.3
+Ortalama tur: 9.5   zaman aşımı: %5.8   saldıran kazanma: %50.3
 
 Nadirlik kazanma oranı:
   siradan   %40.0
